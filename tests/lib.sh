@@ -100,6 +100,10 @@ unset REX_SESSION REX_BLOCK
 
 # Task output folders stay in the scratch home data/; never touch the real store.
 export FM_TASK_OUTPUT_NO_STORE=1
+# Clear the contributions reply-age override an operator shell exports; a
+# positive value adds a read to the contributions poll and changes the poll
+# cases' results. tests/fm-contributions.test.sh sets it in the cases that need it.
+unset FM_CONTRIBUTIONS_REPLY_AGE
 
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
