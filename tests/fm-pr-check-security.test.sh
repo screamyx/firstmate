@@ -5200,7 +5200,7 @@ test_teardown_cannot_race_authority_consumption() {
   queue_merge "$dir" "$url"
   archive_away_record "$dir"
   FM_TEST_GH_STATE_STARTED="$dir/poll-started" FM_TEST_GH_STATE=MERGED \
-    FM_TEST_GH_SLEEP=0.5 FM_TEST_CHECK_TIMEOUT=3 \
+    FM_TEST_GH_SLEEP=3 FM_TEST_CHECK_TIMEOUT=8 \
     run_watcher_bounded "$dir/home" "$dir/fakebin" \
       > "$dir/watch.out" 2> "$dir/watch.err" &
   watcher_pid=$!
