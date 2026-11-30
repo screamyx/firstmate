@@ -444,6 +444,9 @@ A task's base branch is a per-task choice: `bin/fm-brief.sh --base-branch` recor
 The registry's optional `base=<branch>` token makes that choice a project fact: firstmate passes the registered branch as every ship and scout task's `--base-branch`, and the spawn refuses one that disagrees.
 The optional `worktree-root=<path>` token places a project's Treehouse pool through `treehouse get --root`, without writing anything into the clone.
 `bin/fm-project-mode.sh`'s header owns both tokens.
+A task's linked issue is likewise a per-task choice that firstmate states and never infers: `bin/fm-brief.sh --closes` records it as a `closes=<n>` token on the Delivery contract line, `bin/fm-spawn.sh --closes` must agree and records `closes=` in task meta for relaunch, and `bin/fm-promote.sh --closes` takes it for a promoted scout.
+Only a no-mistakes ship takes it: the generated brief then tells the worker to pass `--closes <n>` on every `no-mistakes axi run` that starts a run, and under `pr=manual`, where the `pr` step is skipped and the pipeline refuses `--closes`, to write only a plain `Closes #<n>` line into the PR body.
+With no `--closes`, every generated brief and command is unchanged.
 When a selected delivery path calls for a diff, `bin/fm-review-diff.sh` refreshes the authoritative base and, when task meta records a GitHub pull-request `pr=`, always fetches and compares against `refs/pull/<n>/head` by default (recorded `pr_head=` is only an offline fallback) before falling back to the local branch with a warning.
 A GitLab merge request and a Gerrit change expose no such ref, so a task recording one of those diffs the local branch under that same warning, which is its current content.
 Where a no-mistakes pipeline stores evidence in the repo, it publishes that PR-viewable validation evidence to an orphan evidence branch that shares no history with code branches, so it never enters the crew branch or the default branch.
