@@ -61,8 +61,9 @@
 # duration, so two lint runs on one box (two homes, any users, CI jobs,
 # no-mistakes plus a by-hand run) queue instead of stacking their memory. The
 # lock file is /run/lock/fm-lint.lock, shared by every user, because
-# temporary-file aging never touches /run/lock; a host without /run/lock (macOS)
-# prints one line and lints without the lock. A waiter prints one notice and
+# temporary-file aging never touches /run/lock; a host without a usable lock
+# (no /run/lock, or a lock file that cannot be created or opened) prints one
+# line and lints without it. A waiter prints one notice and
 # waits until the holder exits or the caller stops it. FM_LINT_LOCK_FILE
 # overrides the path for the test suite only, so its runs never queue behind a
 # real lint run.
@@ -1237,17 +1238,18 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
   if [ -z "$LOCK_FILE" ] && [ -d /run/lock ]; then
     LOCK_FILE=/run/lock/fm-lint.lock
   fi
-  if [ -z "$LOCK_FILE" ]; then
-    printf 'fm-lint.sh: no /run/lock on this host; linting without the machine lint lock.\n' >&2
-  else
-    # Create the empty lock file world-writable once (a sticky /tmp, and the
-    # kernel's protected_regular setting, refuse O_CREAT on another user's file),
-    # then open it read-only: flock needs no write access, so any user can wait.
+  if [ -n "$LOCK_FILE" ]; then
+    # Create the empty lock file world-writable once (the kernel's
+    # protected_regular setting refuses O_CREAT on another user's file), then
+    # open it read-only: flock needs no write access, so any user can wait.
     [ -e "$LOCK_FILE" ] || ( umask 0; : >> "$LOCK_FILE" ) 2>/dev/null
     if ! { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
-      printf 'fm-lint.sh: cannot open lint lock %s.\n' "$LOCK_FILE" >&2
-      exit 2
+      LOCK_FILE=
     fi
+  fi
+  if [ -z "$LOCK_FILE" ]; then
+    printf 'fm-lint.sh: no usable machine lint lock on this host; linting without it.\n' >&2
+  else
     "$PERL_BIN" -MFcntl=:flock -e '
       open(LOCK, "<&=9") or die "lock fd: $!\n";
       flock(LOCK, LOCK_EX | LOCK_NB) or do {

@@ -406,9 +406,10 @@ SH
 # fm_lint_bounds_supported: the platform pair the bounded per-root envelope
 # needs - a watchdog mechanism and an enforceable address-space limit. macOS
 # rejects ulimit -v, so bounded-mode tests run there only when this is true.
+# The optional argument is the cap (KiB) the scenario itself requests.
 fm_lint_bounds_supported() {
   [ -r "$ROOT/bin/fm-timeout-lib.sh" ] || return 1
-  ( ulimit -v 12582912 ) 2>/dev/null || return 1
+  ( ulimit -v "${1:-12582912}" ) 2>/dev/null || return 1
   command -v perl >/dev/null 2>&1 \
     || command -v timeout >/dev/null 2>&1 \
     || command -v gtimeout >/dev/null 2>&1 || return 1
@@ -1735,7 +1736,7 @@ test_root_deadline_names_the_root_and_reaps_the_tree() {
 }
 
 test_root_memory_limit_reports_a_named_death() {
-  if ! fm_lint_bounds_supported; then
+  if ! fm_lint_bounds_supported 262144; then
     pass "SKIP (host cannot enforce the bounded envelope): memory-limit death check"
     return
   fi
@@ -2114,10 +2115,6 @@ SH
 }
 
 test_defaults_run_one_worker_under_enforced_bounds() {
-  if ! fm_lint_bounds_supported; then
-    pass "SKIP (host cannot enforce the bounded envelope): default one-worker bounds check"
-    return
-  fi
   local tmp fakebin out rc lone_dir log
   tmp=$(fm_test_tmproot fm-lint-defaults)
   fakebin=$(fm_fakebin "$tmp")
@@ -2126,17 +2123,19 @@ test_defaults_run_one_worker_under_enforced_bounds() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/one.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/two.sh"
 
-  # No job count and no bounds setting, two roots: the roots run one at a time
-  # and each ShellCheck process inherits the 12 GiB address-space limit.
-  rc=0
-  out=$(env -u FM_LINT_JOBS -u FM_LINT_REQUIRE_BOUNDS PATH="$fakebin:$PATH" \
-    "$LINT" "$tmp/one.sh" "$tmp/two.sh" 2>&1) || rc=$?
-  [ "$rc" -eq 0 ] || fail "a default run failed"$'\n'"$out"
-  [ "$(awk '$1 == "start"' "$log" | wc -l)" -eq 2 ] || fail "the default run did not lint both roots"$'\n'"$(cat "$log")"
-  [ "$(awk '{print $1}' "$log" | paste -sd, -)" = "start,end,start,end" ] \
-    || fail "the default run overlapped its ShellCheck processes"$'\n'"$(cat "$log")"
-  [ "$(awk '$1 == "start" {print $NF}' "$log" | sort -u)" = 12582912 ] \
-    || fail "ShellCheck did not run under the 12 GiB address-space limit"$'\n'"$(cat "$log")"
+  if fm_lint_bounds_supported; then
+    # No job count and no bounds setting, two roots: the roots run one at a time
+    # and each ShellCheck process inherits the 12 GiB address-space limit.
+    rc=0
+    out=$(env -u FM_LINT_JOBS -u FM_LINT_REQUIRE_BOUNDS PATH="$fakebin:$PATH" \
+      "$LINT" "$tmp/one.sh" "$tmp/two.sh" 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] || fail "a default run failed"$'\n'"$out"
+    [ "$(awk '$1 == "start"' "$log" | wc -l)" -eq 2 ] || fail "the default run did not lint both roots"$'\n'"$(cat "$log")"
+    [ "$(awk '{print $1}' "$log" | paste -sd, -)" = "start,end,start,end" ] \
+      || fail "the default run overlapped its ShellCheck processes"$'\n'"$(cat "$log")"
+    [ "$(awk '$1 == "start" {print $NF}' "$log" | sort -u)" = 12582912 ] \
+      || fail "ShellCheck did not run under the 12 GiB address-space limit"$'\n'"$(cat "$log")"
+  fi
 
   # A host that cannot enforce the envelope (here: no watchdog library beside
   # the script) refuses by default instead of linting uncapped.
@@ -2152,15 +2151,17 @@ test_defaults_run_one_worker_under_enforced_bounds() {
   assert_contains "$out" "refusing to lint uncapped" "the default refusal did not explain itself"
   [ ! -s "$log" ] || fail "a default run without enforcement still invoked ShellCheck"
 
-  # A host whose hard limit is below the 12 GiB cap cannot apply it: the
-  # default run refuses by name before any root starts.
-  : > "$log"
-  rc=0
-  out=$( ulimit -Sv 4194304; ulimit -Hv 4194304; env -u FM_LINT_REQUIRE_BOUNDS PATH="$fakebin:$PATH" \
-    "$LINT" "$tmp/one.sh" 2>&1) || rc=$?
-  [ "$rc" -eq 2 ] || fail "a default run under a lower hard limit exited $rc, expected 2"$'\n'"$out"
-  assert_contains "$out" "FM_LINT_ROOT_MEMORY_KIB" "the refusal did not name the unenforceable cap"
-  [ ! -s "$log" ] || fail "a default run under a lower hard limit still invoked ShellCheck"
+  if ( ulimit -Sv 4194304; ulimit -Hv 4194304 ) 2>/dev/null; then
+    # A host whose hard limit is below the 12 GiB cap cannot apply it: the
+    # default run refuses by name before any root starts.
+    : > "$log"
+    rc=0
+    out=$( ulimit -Sv 4194304; ulimit -Hv 4194304; env -u FM_LINT_REQUIRE_BOUNDS PATH="$fakebin:$PATH" \
+      "$LINT" "$tmp/one.sh" 2>&1) || rc=$?
+    [ "$rc" -eq 2 ] || fail "a default run under a lower hard limit exited $rc, expected 2"$'\n'"$out"
+    assert_contains "$out" "FM_LINT_ROOT_MEMORY_KIB" "the refusal did not name the unenforceable cap"
+    [ ! -s "$log" ] || fail "a default run under a lower hard limit still invoked ShellCheck"
+  fi
   pass "the lint defaults to one worker under the 12 GiB cap and refuses rather than lint uncapped"
 }
 
@@ -2174,6 +2175,8 @@ test_machine_lock_queues_every_run() {
   lock_a="$tmp/a.lock"
   lock_c="$tmp/c.lock"
   fm_lint_bounds_supported && unset_env+=(-u FM_LINT_REQUIRE_BOUNDS)
+  fm_lint_stub_git "$fakebin"
+  fm_lint_write_diff_file "$tmp/diff.nul" "bin/fm-afk-launch.sh"
 
   # Run A (full) holds the lock at lock_a, and its ShellCheck stays running
   # until released. Run C uses a different lock file, so it must run to
@@ -2195,10 +2198,12 @@ test_machine_lock_queues_every_run() {
     fail "a run on another lock file queued, so the configured lock path was ignored"
   fi
 
-  # Run B (--fast, default bounds when the host can apply them) shares lock_a:
+  # Run B (plain local changed-file lint, which does not follow sources, with
+  # default bounds when the host can apply them) shares lock_a:
   # it must announce it is queued and must not start ShellCheck while A runs.
   env "${unset_env[@]}" FM_LINT_LOCK_FILE="$lock_a" FM_TEST_LABEL=B \
-    PATH="$fakebin:$PATH" "$LINT" --fast "$tmp/clean.sh" > "$tmp/b.out" 2>&1 &
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$tmp/diff.nul" \
+    PATH="$fakebin:$PATH" "$LINT" --changed > "$tmp/b.out" 2>&1 &
   pid_b=$!
   waited=0
   while ! grep -q "waiting for it" "$tmp/b.out" && [ "$waited" -lt 100 ]; do
@@ -2226,7 +2231,7 @@ test_pinned_shellcheck_memory_limit() {
     pass "SKIP (ShellCheck $REQUIRED not resolved): pinned memory-envelope check"
     return
   fi
-  if ! fm_lint_bounds_supported; then
+  if ! fm_lint_bounds_supported 8192; then
     pass "SKIP (host cannot enforce the bounded envelope): pinned memory-envelope check"
     return
   fi
@@ -2237,19 +2242,21 @@ test_pinned_shellcheck_memory_limit() {
   fixture="$tmp/small.sh"
   printf '#!/usr/bin/env bash\nprintf ok\n' > "$fixture"
 
-  # The pinned ShellCheck must start and lint under the configured memory
-  # limit - this is what proves the address-space cap leaves GHC enough head
-  # room instead of discovering the conflict mid-partition in CI.
-  rc=0
-  out=$(FM_LINT_REQUIRE_BOUNDS=1 "$LINT" \
-    --telemetry "$telemetry" "$fixture" 2>&1) || rc=$?
-  [ "$rc" -eq 0 ] || fail "pinned ShellCheck did not lint under the default memory limit"$'\n'"$out"
-  grep -q $'^meta\tbounds_enforced\t1$' "$roots_log" \
-    || fail "the sidecar did not record enforced bounds"
-  grep -q $'^meta\troot_memory_limit_kib\t12582912$' "$roots_log" \
-    || fail "the sidecar did not record the applied memory limit"
-  awk -F '\t' '$1 == "end" && $3 ~ /small\.sh$/ && $10 == "ok" { found=1 } END { exit !found }' \
-    "$roots_log" || fail "the pinned root did not complete ok under the memory limit"
+  if fm_lint_bounds_supported; then
+    # The pinned ShellCheck must start and lint under the configured memory
+    # limit - this is what proves the address-space cap leaves GHC enough head
+    # room instead of discovering the conflict mid-partition in CI.
+    rc=0
+    out=$(FM_LINT_REQUIRE_BOUNDS=1 "$LINT" \
+      --telemetry "$telemetry" "$fixture" 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] || fail "pinned ShellCheck did not lint under the default memory limit"$'\n'"$out"
+    grep -q $'^meta\tbounds_enforced\t1$' "$roots_log" \
+      || fail "the sidecar did not record enforced bounds"
+    grep -q $'^meta\troot_memory_limit_kib\t12582912$' "$roots_log" \
+      || fail "the sidecar did not record the applied memory limit"
+    awk -F '\t' '$1 == "end" && $3 ~ /small\.sh$/ && $10 == "ok" { found=1 } END { exit !found }' \
+      "$roots_log" || fail "the pinned root did not complete ok under the memory limit"
+  fi
 
   # A limit below the pinned binary's own mapped size must bind the same
   # pinned root: it is refused or killed and named, never silently uncapped.
