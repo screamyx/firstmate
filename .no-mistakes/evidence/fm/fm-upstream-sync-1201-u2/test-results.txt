@@ -1,0 +1,10 @@
+fm-park exit=1
+fm-brief exit=0
+fm-classify-decision-key exit=0
+fm-on exit=1
+fm-remote-doctor exit=1
+fm-secondmate-liveness exit=1
+fm-session-start exit=1
+fm-watch-triage-pause exit=0
+/bin/bash: line 1: /tmp/fm-backend-herdr.log: Permission denied
+fm-backend-herdr exit=1
