@@ -1195,28 +1195,6 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-1}" != 0 ]; then
   fi
 fi
 
-# One lint at a time per machine, in every mode. The lock rides on fd 9 and is
-# released when this process exits, whatever the exit path. perl (already
-# required above) supplies a portable flock on the inherited descriptor.
-if [ "$ROOT_COUNT" -gt 0 ]; then
-  LOCK_FILE=/tmp/fm-lint.lock
-  # Create the empty lock file world-writable once (a sticky /tmp, and the
-  # kernel's protected_regular setting, refuse O_CREAT on another user's file),
-  # then open it read-only: flock needs no write access, so any user can wait.
-  [ -e "$LOCK_FILE" ] || ( umask 0; : >> "$LOCK_FILE" ) 2>/dev/null
-  if ! { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
-    printf 'fm-lint.sh: cannot open lint lock %s.\n' "$LOCK_FILE" >&2
-    exit 2
-  fi
-  "$PERL_BIN" -MFcntl=:flock -e '
-    open(LOCK, "<&=9") or die "lock fd: $!\n";
-    flock(LOCK, LOCK_EX | LOCK_NB) or do {
-      print STDERR "fm-lint.sh: another lint run holds the lint lock; waiting for it.\n";
-      flock(LOCK, LOCK_EX) or die "lock wait: $!\n";
-    };
-  ' || exit 2
-fi
-
 PROGRESS=0
 if [ -n "$PARTITION" ]; then
   PROGRESS=1
@@ -1246,6 +1224,33 @@ trap fm_lint_cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# One lint at a time per machine, in every mode. The lock rides on fd 9 and is
+# released when this process exits, whatever the exit path. perl (already
+# required above) supplies a portable flock on the inherited descriptor.
+if [ "$ROOT_COUNT" -gt 0 ]; then
+  LOCK_FILE=/tmp/fm-lint.lock
+  # Create the empty lock file world-writable once (a sticky /tmp, and the
+  # kernel's protected_regular setting, refuse O_CREAT on another user's file),
+  # then open it read-only: flock needs no write access, so any user can wait.
+  [ -e "$LOCK_FILE" ] || ( umask 0; : >> "$LOCK_FILE" ) 2>/dev/null
+  if ! { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
+    printf 'fm-lint.sh: cannot open lint lock %s.\n' "$LOCK_FILE" >&2
+    exit 2
+  fi
+  "$PERL_BIN" -MFcntl=:flock -e '
+    open(LOCK, "<&=9") or die "lock fd: $!\n";
+    flock(LOCK, LOCK_EX | LOCK_NB) or do {
+      print STDERR "fm-lint.sh: another lint run holds the lint lock; waiting for it.\n";
+      flock(LOCK, LOCK_EX) or die "lock wait: $!\n";
+    };
+  ' &
+  ACTIVE_PIDS=("$!")
+  lock_rc=0
+  wait "$!" || lock_rc=$?
+  ACTIVE_PIDS=()
+  [ "$lock_rc" -eq 0 ] || exit 2
+fi
 
 WEIGHTS="$TMP_ROOT/weights"
 OUTPUT_DIR="$TMP_ROOT/output"

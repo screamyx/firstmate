@@ -459,6 +459,7 @@ test_allow_is_silent_both_modes() {
 test_shellcheck_clean() {
   local out
   command -v shellcheck >/dev/null 2>&1 || { pass "shellcheck not installed, skipping"; return; }
+  ( ulimit -v 12582912 ) 2>/dev/null || { pass "host cannot enforce the lint memory cap, skipping"; return; }
   out=$("$ROOT/bin/fm-lint.sh" "$CHECK" 2>&1)     || fail "bin/fm-arm-pretool-check.sh is not lint-clean under the pinned definition: $out"
   pass "bin/fm-arm-pretool-check.sh is clean under bin/fm-lint.sh"
 }

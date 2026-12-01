@@ -2098,6 +2098,7 @@ if [ "\${1:-}" = --version ]; then
   exit 0
 fi
 printf 'start %s %s\n' "\${FM_TEST_LABEL:-}" "\$(ulimit -v)" >> "$log"
+while [ -n "\${FM_TEST_HOLD:-}" ] && [ ! -e "\$FM_TEST_HOLD" ]; do sleep 0.1; done
 sleep $seconds
 printf 'end %s\n' "\${FM_TEST_LABEL:-}" >> "$log"
 exit 0
@@ -2147,16 +2148,17 @@ test_defaults_run_one_worker_under_enforced_bounds() {
 }
 
 test_machine_lock_queues_every_run() {
-  local tmp fakebin out_a out_b pid_a pid_b waited order
+  local tmp fakebin out_a pid_a pid_b waited order
   tmp=$(fm_test_tmproot fm-lint-lock)
   fakebin=$(fm_fakebin "$tmp")
   fm_lint_stub_timed_shellcheck "$fakebin" "$tmp/stub.log" 2
   printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/clean.sh"
 
-  # Run A (full) holds the machine lock while its ShellCheck runs. Run B
-  # (--fast, a different mode) starts after A's ShellCheck has begun and must
-  # not start its own ShellCheck until A's has ended.
-  FM_TEST_LABEL=A PATH="$fakebin:$PATH" "$LINT" "$tmp/clean.sh" > "$tmp/a.out" 2>&1 &
+  # Run A (full) holds the machine lock, and its ShellCheck stays running
+  # until released. Run B (--fast, a different mode) must announce it is queued
+  # and must not start ShellCheck while A is still running.
+  FM_TEST_LABEL=A FM_TEST_HOLD="$tmp/release" PATH="$fakebin:$PATH" \
+    "$LINT" "$tmp/clean.sh" > "$tmp/a.out" 2>&1 &
   pid_a=$!
   waited=0
   while ! grep -q '^start A' "$tmp/stub.log" && [ "$waited" -lt 100 ]; do
@@ -2164,15 +2166,26 @@ test_machine_lock_queues_every_run() {
     waited=$((waited + 1))
   done
   grep -q '^start A' "$tmp/stub.log" || fail "the first lint run never started ShellCheck"
-  FM_TEST_LABEL=B PATH="$fakebin:$PATH" "$LINT" --fast "$tmp/clean.sh" > "$tmp/b.out" 2>&1 &
+  env -u CI -u GITHUB_ACTIONS FM_TEST_LABEL=B PATH="$fakebin:$PATH" \
+    "$LINT" --fast "$tmp/clean.sh" > "$tmp/b.out" 2>&1 &
   pid_b=$!
+  waited=0
+  while ! grep -q "waiting for it" "$tmp/b.out" && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  grep -q "waiting for it" "$tmp/b.out" || { touch "$tmp/release"; fail "the second lint run never queued"$'\n'"$(cat "$tmp/b.out")"; }
+  sleep 1
+  if grep -q '^start B' "$tmp/stub.log"; then
+    touch "$tmp/release"
+    fail "a queued lint run started ShellCheck while another held the lock"
+  fi
+  touch "$tmp/release"
   wait "$pid_a" || fail "the first lint run failed"$'\n'"$(cat "$tmp/a.out")"
   wait "$pid_b" || fail "the queued lint run failed"$'\n'"$(cat "$tmp/b.out")"
   order=$(awk '{print $1 $2}' "$tmp/stub.log" | paste -sd, -)
   [ "$order" = "startA,endA,startB,endB" ] \
     || fail "two lint runs overlapped their ShellCheck processes: $order"
-  out_b=$(cat "$tmp/b.out")
-  assert_contains "$out_b" "waiting for it" "the queued run did not announce the wait"
   out_a=$(cat "$tmp/a.out")
   assert_not_contains "$out_a" "waiting for it" "the first run waited though nothing held the lock"
   pass "the machine-wide lint lock serializes every lint run"
