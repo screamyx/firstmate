@@ -21,6 +21,7 @@ LINT="$ROOT/bin/fm-lint.sh"
 # observe plain behavior. The default bounds, and the bounded paths, are
 # exercised by the tests that unset or set this variable explicitly.
 export FM_LINT_REQUIRE_BOUNDS=0
+unset FM_LINT_ROOT_MEMORY_KIB
 # A suite-private lint lock, so these runs never queue behind a real lint run
 # and a killed suite never leaves the machine-wide lock held.
 FM_LINT_LOCK_FILE="$(fm_test_tmproot fm-lint-suite-lock)/lint.lock"
@@ -2065,7 +2066,7 @@ test_require_bounds_refuses_when_enforcement_is_missing() {
   [ ! -s "$stub_log" ] \
     || fail "a watchdog-refused run still invoked ShellCheck"
 
-  if ( ulimit -v 65536 ) 2>/dev/null; then
+  if ( ulimit -v 12582912 ) 2>/dev/null; then
     # The host accepts the memory limit, so a required-bounds run proceeds and
     # still lints the root.
     rc=0
@@ -2165,14 +2166,14 @@ test_defaults_run_one_worker_under_enforced_bounds() {
 
 test_machine_lock_queues_every_run() {
   local tmp fakebin pid_a pid_b waited order lock_a lock_c
-  local -a unset_bounds=()
+  local -a unset_env=(-u CI -u GITHUB_ACTIONS)
   tmp=$(fm_test_tmproot fm-lint-lock)
   fakebin=$(fm_fakebin "$tmp")
   fm_lint_stub_timed_shellcheck "$fakebin" "$tmp/stub.log" 1
   printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/clean.sh"
   lock_a="$tmp/a.lock"
   lock_c="$tmp/c.lock"
-  fm_lint_bounds_supported && unset_bounds=(-u FM_LINT_REQUIRE_BOUNDS)
+  fm_lint_bounds_supported && unset_env+=(-u FM_LINT_REQUIRE_BOUNDS)
 
   # Run A (full) holds the lock at lock_a, and its ShellCheck stays running
   # until released. Run C uses a different lock file, so it must run to
@@ -2196,7 +2197,7 @@ test_machine_lock_queues_every_run() {
 
   # Run B (--fast, default bounds when the host can apply them) shares lock_a:
   # it must announce it is queued and must not start ShellCheck while A runs.
-  env "${unset_bounds[@]}" -u CI -u GITHUB_ACTIONS FM_LINT_LOCK_FILE="$lock_a" FM_TEST_LABEL=B \
+  env "${unset_env[@]}" FM_LINT_LOCK_FILE="$lock_a" FM_TEST_LABEL=B \
     PATH="$fakebin:$PATH" "$LINT" --fast "$tmp/clean.sh" > "$tmp/b.out" 2>&1 &
   pid_b=$!
   waited=0
