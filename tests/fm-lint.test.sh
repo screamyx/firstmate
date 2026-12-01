@@ -407,7 +407,7 @@ SH
 # rejects ulimit -v, so bounded-mode tests run there only when this is true.
 fm_lint_bounds_supported() {
   [ -r "$ROOT/bin/fm-timeout-lib.sh" ] || return 1
-  ( ulimit -v 65536 ) 2>/dev/null || return 1
+  ( ulimit -v 12582912 ) 2>/dev/null || return 1
   command -v perl >/dev/null 2>&1 \
     || command -v timeout >/dev/null 2>&1 \
     || command -v gtimeout >/dev/null 2>&1 || return 1
@@ -2150,20 +2150,34 @@ test_defaults_run_one_worker_under_enforced_bounds() {
   [ "$rc" -eq 2 ] || fail "a default run on a host without enforcement exited $rc, expected 2"$'\n'"$out"
   assert_contains "$out" "refusing to lint uncapped" "the default refusal did not explain itself"
   [ ! -s "$log" ] || fail "a default run without enforcement still invoked ShellCheck"
+
+  # A host whose hard limit is below the 12 GiB cap cannot apply it: the
+  # default run refuses by name before any root starts.
+  : > "$log"
+  rc=0
+  out=$( ulimit -Sv 4194304; ulimit -Hv 4194304; env -u FM_LINT_REQUIRE_BOUNDS PATH="$fakebin:$PATH" \
+    "$LINT" "$tmp/one.sh" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || fail "a default run under a lower hard limit exited $rc, expected 2"$'\n'"$out"
+  assert_contains "$out" "FM_LINT_ROOT_MEMORY_KIB" "the refusal did not name the unenforceable cap"
+  [ ! -s "$log" ] || fail "a default run under a lower hard limit still invoked ShellCheck"
   pass "the lint defaults to one worker under the 12 GiB cap and refuses rather than lint uncapped"
 }
 
 test_machine_lock_queues_every_run() {
-  local tmp fakebin out_a pid_a pid_b waited order
+  local tmp fakebin pid_a pid_b waited order lock_a lock_c
+  local -a unset_bounds=()
   tmp=$(fm_test_tmproot fm-lint-lock)
   fakebin=$(fm_fakebin "$tmp")
-  fm_lint_stub_timed_shellcheck "$fakebin" "$tmp/stub.log" 2
+  fm_lint_stub_timed_shellcheck "$fakebin" "$tmp/stub.log" 1
   printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/clean.sh"
+  lock_a="$tmp/a.lock"
+  lock_c="$tmp/c.lock"
+  fm_lint_bounds_supported && unset_bounds=(-u FM_LINT_REQUIRE_BOUNDS)
 
-  # Run A (full) holds the machine lock, and its ShellCheck stays running
-  # until released. Run B (--fast, a different mode) must announce it is queued
-  # and must not start ShellCheck while A is still running.
-  FM_TEST_LABEL=A FM_TEST_HOLD="$tmp/release" PATH="$fakebin:$PATH" \
+  # Run A (full) holds the lock at lock_a, and its ShellCheck stays running
+  # until released. Run C uses a different lock file, so it must run to
+  # completion meanwhile: that shows the lock path is the one configured.
+  FM_LINT_LOCK_FILE="$lock_a" FM_TEST_LABEL=A FM_TEST_HOLD="$tmp/release" PATH="$fakebin:$PATH" \
     "$LINT" "$tmp/clean.sh" > "$tmp/a.out" 2>&1 &
   pid_a=$!
   waited=0
@@ -2172,8 +2186,18 @@ test_machine_lock_queues_every_run() {
     waited=$((waited + 1))
   done
   grep -q '^start A' "$tmp/stub.log" || fail "the first lint run never started ShellCheck"
-  env -u CI -u GITHUB_ACTIONS FM_TEST_LABEL=B PATH="$fakebin:$PATH" \
-    "$LINT" --fast "$tmp/clean.sh" > "$tmp/b.out" 2>&1 &
+  FM_LINT_LOCK_FILE="$lock_c" FM_TEST_LABEL=C PATH="$fakebin:$PATH" \
+    "$LINT" "$tmp/clean.sh" > "$tmp/c.out" 2>&1 \
+    || { touch "$tmp/release"; fail "a run on another lock file failed"$'\n'"$(cat "$tmp/c.out")"; }
+  if grep -q "waiting for it" "$tmp/c.out"; then
+    touch "$tmp/release"
+    fail "a run on another lock file queued, so the configured lock path was ignored"
+  fi
+
+  # Run B (--fast, default bounds when the host can apply them) shares lock_a:
+  # it must announce it is queued and must not start ShellCheck while A runs.
+  env "${unset_bounds[@]}" -u CI -u GITHUB_ACTIONS FM_LINT_LOCK_FILE="$lock_a" FM_TEST_LABEL=B \
+    PATH="$fakebin:$PATH" "$LINT" --fast "$tmp/clean.sh" > "$tmp/b.out" 2>&1 &
   pid_b=$!
   waited=0
   while ! grep -q "waiting for it" "$tmp/b.out" && [ "$waited" -lt 100 ]; do
@@ -2190,11 +2214,10 @@ test_machine_lock_queues_every_run() {
   wait "$pid_a" || fail "the first lint run failed"$'\n'"$(cat "$tmp/a.out")"
   wait "$pid_b" || fail "the queued lint run failed"$'\n'"$(cat "$tmp/b.out")"
   order=$(awk '{print $1 $2}' "$tmp/stub.log" | paste -sd, -)
-  [ "$order" = "startA,endA,startB,endB" ] \
-    || fail "two lint runs overlapped their ShellCheck processes: $order"
-  out_a=$(cat "$tmp/a.out")
-  assert_not_contains "$out_a" "waiting for it" "the first run waited though nothing held the lock"
-  pass "the machine-wide lint lock serializes every lint run"
+  [ "$order" = "startA,startC,endC,endA,startB,endB" ] \
+    || fail "lint runs sharing a lock overlapped their ShellCheck processes: $order"
+  assert_not_contains "$(cat "$tmp/a.out")" "waiting for it" "the first run waited though nothing held the lock"
+  pass "the machine-wide lint lock serializes every lint run on its configured path"
 }
 
 test_pinned_shellcheck_memory_limit() {

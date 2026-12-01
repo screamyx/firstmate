@@ -60,11 +60,12 @@
 # Every run that lints any root also takes one machine-wide lock for its whole
 # duration, so two lint runs on one box (two homes, any users, CI jobs,
 # no-mistakes plus a by-hand run) queue instead of stacking their memory. The
-# lock file is /run/lock/fm-lint.lock (/tmp/fm-lint.lock where /run/lock does
-# not exist), shared by every user, because temporary-file aging never touches
-# /run/lock; a waiter prints one notice and waits until the holder exits or the
-# caller stops it. FM_LINT_LOCK_FILE overrides the path for the test suite only,
-# so its runs never queue behind a real lint run.
+# lock file is /run/lock/fm-lint.lock, shared by every user, because
+# temporary-file aging never touches /run/lock; a host without /run/lock (macOS)
+# prints one line and lints without the lock. A waiter prints one notice and
+# waits until the holder exits or the caller stops it. FM_LINT_LOCK_FILE
+# overrides the path for the test suite only, so its runs never queue behind a
+# real lint run.
 # --partition <k>of<n> splits the selected inventory across n CI runners,
 # each with those same concurrency-limited workers. Partitions of the full
 # canonical set are complete, disjoint, and byte-weight balanced; --list-files
@@ -1232,31 +1233,34 @@ trap 'exit 143' TERM
 # released when this process exits, whatever the exit path. perl (already
 # required above) supplies a portable flock on the inherited descriptor.
 if [ "$ROOT_COUNT" -gt 0 ]; then
-  if [ -d /run/lock ]; then
-    LOCK_FILE=${FM_LINT_LOCK_FILE:-/run/lock/fm-lint.lock}
+  LOCK_FILE=${FM_LINT_LOCK_FILE:-}
+  if [ -z "$LOCK_FILE" ] && [ -d /run/lock ]; then
+    LOCK_FILE=/run/lock/fm-lint.lock
+  fi
+  if [ -z "$LOCK_FILE" ]; then
+    printf 'fm-lint.sh: no /run/lock on this host; linting without the machine lint lock.\n' >&2
   else
-    LOCK_FILE=${FM_LINT_LOCK_FILE:-/tmp/fm-lint.lock}
+    # Create the empty lock file world-writable once (a sticky /tmp, and the
+    # kernel's protected_regular setting, refuse O_CREAT on another user's file),
+    # then open it read-only: flock needs no write access, so any user can wait.
+    [ -e "$LOCK_FILE" ] || ( umask 0; : >> "$LOCK_FILE" ) 2>/dev/null
+    if ! { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
+      printf 'fm-lint.sh: cannot open lint lock %s.\n' "$LOCK_FILE" >&2
+      exit 2
+    fi
+    "$PERL_BIN" -MFcntl=:flock -e '
+      open(LOCK, "<&=9") or die "lock fd: $!\n";
+      flock(LOCK, LOCK_EX | LOCK_NB) or do {
+        print STDERR "fm-lint.sh: another lint run holds the lint lock; waiting for it.\n";
+        flock(LOCK, LOCK_EX) or die "lock wait: $!\n";
+      };
+    ' &
+    ACTIVE_PIDS=("$!")
+    lock_rc=0
+    wait "$!" || lock_rc=$?
+    ACTIVE_PIDS=()
+    [ "$lock_rc" -eq 0 ] || exit 2
   fi
-  # Create the empty lock file world-writable once (a sticky /tmp, and the
-  # kernel's protected_regular setting, refuse O_CREAT on another user's file),
-  # then open it read-only: flock needs no write access, so any user can wait.
-  [ -e "$LOCK_FILE" ] || ( umask 0; : >> "$LOCK_FILE" ) 2>/dev/null
-  if ! { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
-    printf 'fm-lint.sh: cannot open lint lock %s.\n' "$LOCK_FILE" >&2
-    exit 2
-  fi
-  "$PERL_BIN" -MFcntl=:flock -e '
-    open(LOCK, "<&=9") or die "lock fd: $!\n";
-    flock(LOCK, LOCK_EX | LOCK_NB) or do {
-      print STDERR "fm-lint.sh: another lint run holds the lint lock; waiting for it.\n";
-      flock(LOCK, LOCK_EX) or die "lock wait: $!\n";
-    };
-  ' &
-  ACTIVE_PIDS=("$!")
-  lock_rc=0
-  wait "$!" || lock_rc=$?
-  ACTIVE_PIDS=()
-  [ "$lock_rc" -eq 0 ] || exit 2
 fi
 
 WEIGHTS="$TMP_ROOT/weights"
