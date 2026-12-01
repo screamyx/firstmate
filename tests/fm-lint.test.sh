@@ -21,7 +21,7 @@ LINT="$ROOT/bin/fm-lint.sh"
 # observe plain behavior. The default bounds, and the bounded paths, are
 # exercised by the tests that unset or set this variable explicitly.
 export FM_LINT_REQUIRE_BOUNDS=0
-unset FM_LINT_ROOT_MEMORY_KIB
+unset FM_LINT_ROOT_MEMORY_KIB FM_LINT_ROOT_SECONDS FM_LINT_ROOT_GRACE
 # A suite-private lint lock, so these runs never queue behind a real lint run
 # and a killed suite never leaves the machine-wide lock held.
 FM_LINT_LOCK_FILE="$(fm_test_tmproot fm-lint-suite-lock)/lint.lock"
