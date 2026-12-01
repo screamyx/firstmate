@@ -50,11 +50,21 @@
 # invocations in the core bin/ and bin/backends/ scripts so every configured
 # backlog backend follows the same tasks-axi lifecycle path.
 #
-# Lint defaults to two concurrency-limited workers over two stable logical
-# shards, and each worker runs ONE canonical root per ShellCheck process, so a
-# run holds at most JOBS concurrent ShellCheck processes. Diagnostics replay
-# in stable shard/root order. FM_LINT_JOBS=1 changes concurrency, not diagnostics
-# or exit selection.
+# Lint defaults to ONE worker (--jobs 2 or FM_LINT_JOBS=2 opts in to two) over
+# two stable logical shards, and each worker runs ONE canonical root per
+# ShellCheck process, so a run holds at most JOBS concurrent ShellCheck
+# processes. The heaviest roots need 8 GiB or more on their own, so two workers
+# can exceed 14 GB. Diagnostics replay in stable shard/root order. The job count
+# changes concurrency, not diagnostics or exit selection.
+#
+# A run that follows sources with full dataflow (the heavy analysis) also takes
+# one machine-wide lock for its whole duration, so two lint runs on one box
+# (two workers, two homes, any users, CI jobs, no-mistakes plus a by-hand run)
+# queue instead of stacking their memory. The lock file is /tmp/fm-lint.lock,
+# shared by every user (FM_LINT_LOCK_FILE overrides it); a waiter prints one
+# notice and gives up with
+# exit 2 after FM_LINT_LOCK_SECONDS (default 7200). FM_LINT_LOCK=0 skips the
+# lock; --fast and local no-source changed-file runs never take it.
 # --partition <k>of<n> splits the selected inventory across n CI runners,
 # each with those same concurrency-limited workers. Partitions of the full
 # canonical set are complete, disjoint, and byte-weight balanced; --list-files
@@ -65,8 +75,13 @@
 # runs workflow lint and backend-purity checks, keeping either invocation
 # independently useful.
 #
-# With FM_LINT_REQUIRE_BOUNDS=1, which CI sets, every per-root ShellCheck
-# process runs under an enforced envelope: a wall deadline
+# By default (FM_LINT_REQUIRE_BOUNDS unset, or `auto`) every per-root ShellCheck
+# process runs under the envelope below wherever the host can enforce it, so
+# no-mistakes, CI and a by-hand run share one memory bound; a host that cannot
+# enforce it (macOS has no address-space limit) prints one notice and lints
+# unbounded. FM_LINT_REQUIRE_BOUNDS=1, which CI sets, refuses instead of
+# degrading, and FM_LINT_REQUIRE_BOUNDS=0 skips the envelope. The envelope is a
+# wall deadline
 # (FM_LINT_ROOT_SECONDS, default 1200), a terminate-then-kill cleanup grace
 # (FM_LINT_ROOT_GRACE, default 5), and a per-process address-space limit
 # (FM_LINT_ROOT_MEMORY_KIB, default 12582912 = 12 GiB of virtual address
@@ -76,11 +91,10 @@
 # bin/fm-timeout-lib.sh group-kill pattern, so a deadline or an interrupt
 # removes the owned process group. Bounds mode proves the watchdog can
 # actually bound a probe command and that the host accepts the memory limit
-# BEFORE any root starts; when either check fails the run refuses with a
-# named error, so a required-bounds run never lints uncapped. Without
-# FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
-# cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process with identical diagnostics, just unbounded.
+# BEFORE any root starts; when either check fails a required-bounds run
+# refuses with a named error and never lints uncapped, while an auto run says
+# so and lints unbounded. Each root runs in its own ShellCheck process with
+# identical diagnostics either way.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -720,7 +734,7 @@ fm_lint_run_backend_purity() {
   }
 }
 
-JOBS=${FM_LINT_JOBS:-2}
+JOBS=${FM_LINT_JOBS:-1}
 TELEMETRY=${FM_LINT_TELEMETRY:-}
 FAST=0
 ANALYSIS_MODE=full
@@ -1129,9 +1143,9 @@ ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # tests/fm-pending-reply.test.sh, and
 # tests/fm-launch-prompt-signals-live-e2e.test.sh. CI runs one root per
 # lint job, so worst-case resident demand is ~8 GiB plus runner overhead,
-# inside the 16 GiB runner. Local lint defaults to two workers; two such
-# caps allow ~16 GiB resident plus host overhead, so use FM_LINT_JOBS=1 on
-# smaller local machines. A root that exceeds its cap fails by name.
+# inside the 16 GiB runner. Two workers under such caps would allow ~16 GiB
+# resident plus host overhead, which is why one worker is the default. A root
+# that exceeds its cap falls back as described above.
 # Never disable, narrow, or redirect source-following to fit a root under
 # the cap. The roots sidecar records each root's peak RSS; roots peaking
 # above about 3 GiB resident are reduction candidates,
@@ -1150,8 +1164,11 @@ for bound_pair in \
   esac
 done
 
+# FM_LINT_REQUIRE_BOUNDS: 1 refuses to lint uncapped, auto (the default) bounds
+# every root where the host can enforce it and says so otherwise, 0 skips it.
+BOUNDS_REQUEST=${FM_LINT_REQUIRE_BOUNDS:-auto}
 BOUND_MECH=none
-if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
+if [ "$ROOT_COUNT" -gt 0 ] && { [ "$BOUNDS_REQUEST" = 1 ] || [ "$BOUNDS_REQUEST" = auto ]; }; then
   bounds_problems=()
   if declare -F fm_exec_timed >/dev/null 2>&1; then
     # perl is mandatory above, so fm_exec_timed always takes its perl watchdog.
@@ -1180,13 +1197,64 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
   fi
   ( ulimit -v "$ROOT_MEMORY_KIB" ) 2>/dev/null \
     || bounds_problems+=("per-root memory limit FM_LINT_ROOT_MEMORY_KIB=$ROOT_MEMORY_KIB KiB is not enforceable on this host (ulimit -v)")
-  if [ "${#bounds_problems[@]}" -gt 0 ]; then
+  if [ "${#bounds_problems[@]}" -gt 0 ] && [ "$BOUNDS_REQUEST" = 1 ]; then
     for problem in "${bounds_problems[@]}"; do
       printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
     done
     printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
     exit 2
+  elif [ "${#bounds_problems[@]}" -gt 0 ]; then
+    for problem in "${bounds_problems[@]}"; do
+      printf 'fm-lint.sh: per-root bounds unavailable here: %s; linting unbounded (FM_LINT_REQUIRE_BOUNDS=1 refuses instead).\n' "$problem" >&2
+    done
+    BOUND_MECH=none
   fi
+fi
+
+# One heavy lint at a time per machine. Only the analysis that follows sources
+# with full dataflow needs it (a single root can hold 8 GiB or more); fast and
+# local no-source runs are small. The lock rides on fd 9 and is released when
+# this process exits, whatever the exit path. perl (already required above)
+# supplies a portable flock on the inherited descriptor.
+if [ "$ROOT_COUNT" -gt 0 ] && [ "$FOLLOW_SOURCES" -eq 1 ] && [ "$FAST" -eq 0 ] \
+  && [ "${FM_LINT_LOCK:-1}" != 0 ]; then
+  LOCK_FILE=${FM_LINT_LOCK_FILE:-/tmp/fm-lint.lock}
+  LOCK_SECONDS=${FM_LINT_LOCK_SECONDS:-7200}
+  case "$LOCK_SECONDS" in
+    ''|0*|*[!0-9]*)
+      printf 'fm-lint.sh: FM_LINT_LOCK_SECONDS must be a positive integer, got %s.\n' "$LOCK_SECONDS" >&2
+      exit 2
+      ;;
+  esac
+  # Create the empty lock file world-writable once (a sticky /tmp, and the
+  # kernel's protected_regular setting, refuse O_CREAT on another user's file),
+  # then open it read-only: flock needs no write access, so any user can wait.
+  [ -e "$LOCK_FILE" ] || ( umask 0; : >> "$LOCK_FILE" ) 2>/dev/null
+  if ! { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
+    printf 'fm-lint.sh: cannot open lint lock %s.\n' "$LOCK_FILE" >&2
+    exit 2
+  fi
+  lock_rc=0
+  # shellcheck disable=SC2016 # Perl, not the shell, expands $fh and friends.
+  "$PERL_BIN" -e '
+    use Fcntl qw(:flock);
+    use Time::HiRes qw(time sleep);
+    open(my $fh, "<&=", 9) or die "lock fd: $!";
+    my $deadline = time() + $ARGV[1];
+    my $noticed = 0;
+    until (flock($fh, LOCK_EX | LOCK_NB)) {
+      if (!$noticed) {
+        print STDERR "fm-lint.sh: another lint run holds $ARGV[0]; waiting up to $ARGV[1]s for it.\n";
+        $noticed = 1;
+      }
+      if (time() >= $deadline) {
+        print STDERR "fm-lint.sh: gave up waiting for the lint lock $ARGV[0] after $ARGV[1]s.\n";
+        exit 2;
+      }
+      sleep(1);
+    }
+  ' "$LOCK_FILE" "$LOCK_SECONDS" || lock_rc=$?
+  [ "$lock_rc" -eq 0 ] || exit 2
 fi
 
 PROGRESS=0

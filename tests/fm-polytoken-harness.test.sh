@@ -885,6 +885,7 @@ BASE_PATH=${FM_TEST_BASE_PATH:-$NODE_BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin}
 run_polytoken_spawn() {
   local case_dir=$1 home=$2 proj=$3 wt=$4 fakebin=$5 id=$6
   shift 6
+  # shellcheck disable=SC2086 # the default mode flags are deliberately word-split into separate arguments
   HOME="$home" XDG_CONFIG_HOME="$home/.config" FM_ROOT_OVERRIDE='' FM_HOME="$home" \
     FM_STATE_OVERRIDE="${PTFAKE_STATE_DIR:-$home/state}" FM_DATA_OVERRIDE="$home/data" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
@@ -995,7 +996,7 @@ test_polytoken_facet_carries_the_builder_sentence_only_on_ship() {
   id="pt-builder-scout-$$"
   rec=$(make_polytoken_spawn_case builder-scout "$id")
   read_polytoken_spawn_record "$rec"
-  out=$(PTFAKE_MODE_ARGS= run_polytoken_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
+  out=$(PTFAKE_MODE_ARGS='' run_polytoken_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
     --scout)
   rc=$?
   expect_code 0 "$rc" "polytoken scout spawn should succeed (output: $out)"

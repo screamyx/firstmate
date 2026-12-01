@@ -17,6 +17,11 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 LINT="$ROOT/bin/fm-lint.sh"
+# The suite's baseline is an unbounded, unlocked run so the stub-ShellCheck
+# cases below observe plain behavior and parallel test shards never queue on the
+# machine-wide lint lock. The defaults themselves, and the bounded and locked
+# paths, are exercised by the tests that set these variables explicitly.
+export FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_LOCK=0
 INSTALLER="$ROOT/bin/fm-install-shellcheck.sh"
 # The pinned version, read from the single source (the one owner itself).
 REQUIRED=$("$LINT" --required-version)
@@ -1746,7 +1751,7 @@ test_root_memory_limit_reports_a_named_death() {
   # Control: with no memory limit the same allocator succeeds, so a memory
   # death below can only come from the enforced cap.
   rc=0
-  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
     FM_TEST_STUB_LOG="$stub_log" \
     "$LINT" --telemetry "$tmp/control.tsv" "$ok" "$hoarder" 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || fail "the allocator failed without any memory limit"$'\n'"$out"
@@ -2081,6 +2086,127 @@ test_require_bounds_refuses_when_enforcement_is_missing() {
   pass "FM_LINT_REQUIRE_BOUNDS refuses missing enforcement and proceeds when enforceable"
 }
 
+test_defaults_run_one_worker_under_enforced_bounds() {
+  local tmp fakebin fixture out rc roots_log lone_dir
+  tmp=$(fm_test_tmproot fm-lint-defaults)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/stub.log"
+  fixture="$tmp/clean.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture"
+  roots_log="$tmp/lint.roots.tsv"
+
+  # No job count and no bounds setting: one worker, and the envelope wherever
+  # the host can enforce it.
+  rc=0
+  out=$(env -u FM_LINT_JOBS -u FM_LINT_REQUIRE_BOUNDS PATH="$fakebin:$PATH" \
+    "$LINT" --telemetry "$tmp/lint.tsv" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a default run failed"$'\n'"$out"
+  grep -q $'^meta\tjobs\t1$' "$roots_log" || fail "the default run did not use one worker"
+  if fm_lint_bounds_supported; then
+    grep -q $'^meta\tbounds_enforced\t1$' "$roots_log" \
+      || fail "the default run did not enforce the per-root bounds"
+    grep -q $'^meta\troot_memory_limit_kib\t12582912$' "$roots_log" \
+      || fail "the default run did not apply the 12 GiB address-space cap"
+  fi
+
+  # A host that cannot enforce the envelope (here: no watchdog library beside
+  # the script) says so and still lints; REQUIRE_BOUNDS=1 refuses instead.
+  lone_dir="$tmp/lone"
+  mkdir -p "$lone_dir"
+  cp "$LINT" "$lone_dir/fm-lint.sh"
+  chmod +x "$lone_dir/fm-lint.sh"
+  : > "$tmp/stub.log"
+  rc=0
+  out=$(env -u FM_LINT_REQUIRE_BOUNDS PATH="$fakebin:$PATH" \
+    "$lone_dir/fm-lint.sh" --telemetry "$tmp/lone.tsv" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a default run on a host without enforcement was refused"$'\n'"$out"
+  assert_contains "$out" "per-root bounds unavailable here" "the degraded default did not say it was unbounded"
+  grep -q $'^meta\tbounds_enforced\t0$' "$tmp/lone.roots.tsv" \
+    || fail "the degraded default run recorded enforced bounds"
+  [ -s "$tmp/stub.log" ] || fail "the degraded default run never invoked ShellCheck"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_REQUIRE_BOUNDS=1 \
+    "$lone_dir/fm-lint.sh" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || fail "FM_LINT_REQUIRE_BOUNDS=1 did not refuse an unenforceable host (exit $rc)"
+  pass "the lint defaults to one worker and the per-root bounds, degrading only where unenforceable"
+}
+
+# fm_lint_hold_lock <lock-file> <seconds>: hold the machine lint lock from a
+# background perl process and print its pid once the lock is held.
+fm_lint_hold_lock() {
+  local lock=$1 seconds=$2 ready
+  ready="$lock.ready"
+  rm -f "$ready"
+  # shellcheck disable=SC2016 # Perl, not the shell, expands $ARGV and $fh.
+  perl -e '
+    use Fcntl qw(:flock);
+    open(my $fh, ">>", $ARGV[0]) or die;
+    flock($fh, LOCK_EX) or die;
+    open(my $r, ">", $ARGV[2]) or die;
+    close $r;
+    sleep $ARGV[1];
+  ' "$lock" "$seconds" "$ready" &
+  FM_LINT_HOLDER_PID=$!
+  local waited=0
+  while [ ! -e "$ready" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  [ -e "$ready" ] || fail "the lock holder never took the lock"
+}
+
+test_machine_lock_queues_heavy_runs() {
+  local tmp fakebin fixture out rc lock mode
+  tmp=$(fm_test_tmproot fm-lint-lock)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/stub.log"
+  fixture="$tmp/clean.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture"
+  lock="$tmp/lint.lock"
+
+  # A heavy (source-following, full dataflow) run behind a holder gives up by
+  # name and never starts ShellCheck.
+  fm_lint_hold_lock "$lock" 60
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_LOCK=1 FM_LINT_LOCK_FILE="$lock" FM_LINT_LOCK_SECONDS=2 \
+    "$LINT" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || fail "a run behind the lint lock exited $rc, expected 2"$'\n'"$out"
+  assert_contains "$out" "waiting up to 2s" "the waiter did not announce it was queued"
+  assert_contains "$out" "gave up waiting for the lint lock" "the waiter did not name the timeout"
+  [ ! -s "$tmp/stub.log" ] || fail "a run that never got the lock still invoked ShellCheck"
+
+  # FM_LINT_LOCK=0 and the light analysis modes never queue.
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_LOCK=0 FM_LINT_LOCK_FILE="$lock" FM_LINT_LOCK_SECONDS=2 \
+    "$LINT" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "FM_LINT_LOCK=0 still queued behind the lock"$'\n'"$out"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" CI='' GITHUB_ACTIONS='' FM_LINT_LOCK=1 FM_LINT_LOCK_FILE="$lock" \
+    FM_LINT_LOCK_SECONDS=2 "$LINT" --fast "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a fast run queued behind the lint lock"$'\n'"$out"
+  kill "$FM_LINT_HOLDER_PID" 2>/dev/null || true
+  wait "$FM_LINT_HOLDER_PID" 2>/dev/null || true
+
+  # A waiter proceeds once the holder releases, and a lock the lint run creates
+  # itself is usable by every user.
+  rm -f "$lock"
+  fm_lint_hold_lock "$lock" 3
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_LOCK=1 FM_LINT_LOCK_FILE="$lock" FM_LINT_LOCK_SECONDS=60 \
+    "$LINT" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a waiter did not proceed after the holder released"$'\n'"$out"
+  assert_contains "$out" "waiting up to 60s" "the queued run did not announce the wait"
+  [ -s "$tmp/stub.log" ] || fail "the released waiter never invoked ShellCheck"
+  wait "$FM_LINT_HOLDER_PID" 2>/dev/null || true
+  rm -f "$lock"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_LOCK=1 FM_LINT_LOCK_FILE="$lock" "$LINT" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "an uncontended run failed"$'\n'"$out"
+  mode=$(perl -e 'printf "%04o", (stat($ARGV[0]))[2] & 07777' "$lock")
+  [ "$mode" = 0666 ] || fail "the created lint lock is mode $mode, not world-writable 0666"
+  pass "the machine-wide lint lock queues heavy runs, times out by name, and skips light modes"
+}
+
 test_pinned_shellcheck_memory_limit() {
   if ! pinned_ready; then
     pass "SKIP (ShellCheck $REQUIRED not resolved): pinned memory-envelope check"
@@ -2304,6 +2430,8 @@ test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
 test_source_excerpt_with_oom_text_stays_findings
 test_require_bounds_refuses_when_enforcement_is_missing
+test_defaults_run_one_worker_under_enforced_bounds
+test_machine_lock_queues_heavy_runs
 test_pinned_shellcheck_memory_limit
 test_sidecar_result_exit_reflects_final_status
 test_roots_sidecar_records_per_root_lifecycle

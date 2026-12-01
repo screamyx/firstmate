@@ -887,6 +887,7 @@ test_output_sweep_skips_a_task_being_spawned() {
   printf 'output_build=%s\n' "$case_dir/data/spawned/build" > "$case_dir/data/task-x1/output.record"
   lock=$(. "$ROOT/bin/fm-wake-lib.sh"; fm_meta_lock_path "$case_dir/state/task-x1.meta")
   ( . "$ROOT/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$lock" || exit 1; exec sleep 30 ) &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   holder=$!
   sleep 1
   out=$(output_sweep_with_store "$case_dir" "$case_dir/store" --delete) || { kill "$holder" 2>/dev/null; fail "sweep failed: $out"; }
@@ -934,6 +935,7 @@ test_output_failed_record_write_keeps_the_task_record() {
   mkdir -p "$case_dir/data/task-x1"
   chmod 500 "$case_dir/data/task-x1"
   ( exec 3< "$case_dir/data/outroot/task-x1/build/deep/artifact"; exec sleep 60 ) &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   holder=$!
   sleep 1
   out=$(run_teardown "$case_dir" --force 2>&1) || rc=$?
@@ -4120,6 +4122,7 @@ SH
     while [ ! -e "$RELEASE" ]; do sleep 0.1; done
     fm_lock_release "$LOCK"
   ' &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   holder_pid=$!
   local waited=0
   while [ ! -e "$ready" ] && [ "$waited" -lt 50 ]; do sleep 0.1; waited=$((waited + 1)); done
@@ -4525,6 +4528,7 @@ SH
     while [ ! -e "$RELEASE" ] && kill -0 "$OWNER_PID" 2>/dev/null; do sleep 0.1; done
     fm_lock_release "$LOCK"
   ' &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   holder_pid=$!
   while [ ! -e "$ready" ] && [ "$waited" -lt 50 ]; do
     sleep 0.1
@@ -4858,6 +4862,7 @@ SH
   chmod +x "$case_dir/fakebin/treehouse"
 
   perl -e 'chdir $ARGV[0] or die $!; exec "sleep", "300" or die $!' "$wt" &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   process_pid=$!
   sleep 0.1
   FM_FAKE_HERDR_LOG="$log" FM_FAKE_HERDR_CLOSED="$closed" FM_FAKE_HERDR_RESTORED="$restored" \
@@ -5800,6 +5805,7 @@ test_parked_own_run_refuses_when_abort_is_unconfirmed() {
   land_shippable_commit "$case_dir"
   head=$(git -C "$case_dir/wt" rev-parse HEAD)
   ( cd "$case_dir/wt" && exec sleep 300 ) &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   pid=$!
   disown
 
@@ -5882,6 +5888,7 @@ test_leaked_worktree_process_is_reaped() {
   # binaries took (reparented to init, no live task meta to attribute them
   # to once an unpatched teardown had already run).
   ( cd "$case_dir/wt" && exec sleep 300 ) &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   pid=$!
   disown
   sleep 0.3
@@ -5909,6 +5916,7 @@ test_leaked_tasktmp_process_is_reaped() {
   land_shippable_commit "$case_dir"
 
   ( cd "$case_dir/tasktmp" && exec sleep 300 ) &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   pid=$!
   disown
   sleep 0.3
@@ -5937,6 +5945,7 @@ test_lsof_absent_reaps_tmux_process_group() {
     && fail "lsof-absent-process-group-reap: fixture path unexpectedly exposes lsof"
 
   perl -e 'setpgrp(0, 0); chdir shift or die; exec "sleep", "300"' "$case_dir/wt" &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   pid=$!
   disown
   sleep 0.3
@@ -5998,6 +6007,7 @@ test_reused_pid_identity_is_not_force_killed() {
   land_shippable_commit "$case_dir"
 
   perl -e '$SIG{TERM} = "IGNORE"; sleep 300' &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   pid=$!
   disown
   sleep 0.2
@@ -6053,6 +6063,7 @@ test_exec_changed_process_is_still_reaped() {
       close $fh;
       exec "perl", "-e", '\''$SIG{TERM} = "IGNORE"; sleep 300'\'';
     ' "$marker" "$done_flag" ) &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   pid=$!
   disown
   sleep 0.2
@@ -6120,6 +6131,7 @@ test_process_spawned_during_grace_is_reaped_on_later_pass() {
       };
       sleep 300;
     ' "$child_file" ) &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   pid=$!
   disown
   sleep 0.2
@@ -6226,6 +6238,7 @@ test_run_abort_precedes_process_reap_precedes_worktree_removal() {
   abort_log="$case_dir/nm-abort.log"
 
   ( cd "$case_dir/wt" && exec sleep 300 ) &
+  # shellcheck disable=SC2031 # $! is the pid of the job started just above; sourced libraries make ShellCheck read it as subshell-scoped
   pid=$!
   disown
   sleep 0.3

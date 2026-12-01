@@ -122,6 +122,7 @@ fm_away_handback_prepare() {  # <turn>
 fm_away_handback_exit() {  # [further lines]
   local why="away-outcome: the supervision session handled this wake and recorded outcomes that need the captain (store rows $AWAY_HANDBACK_SEQS, listed next); pass them to the channel the away words name, else leave them for the return, and only then drain and acknowledge"
   local task ident digest
+  # shellcheck disable=SC2034 # reset for the host, which reads ARM_TEXT in bin/fm-supervision-host.sh
   ARM_TEXT=
   while IFS=$'\t' read -r task ident digest; do
     [ -z "$task" ] || [ "$digest" = unhashed ] || log_line "away-handback	$task	$ident	$digest"
