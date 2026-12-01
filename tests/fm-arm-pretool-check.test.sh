@@ -459,7 +459,8 @@ test_allow_is_silent_both_modes() {
 test_shellcheck_clean() {
   local out
   command -v shellcheck >/dev/null 2>&1 || { pass "shellcheck not installed, skipping"; return; }
-  out=$("$ROOT/bin/fm-lint.sh" "$CHECK" 2>&1)     || fail "bin/fm-arm-pretool-check.sh is not lint-clean under the pinned definition: $out"
+  ( ulimit -v 12582912 ) 2>/dev/null || { pass "host cannot enforce the lint memory cap, skipping"; return; }
+  out=$(FM_LINT_ROOT_MEMORY_KIB=12582912 FM_LINT_LOCK_FILE="$(fm_test_tmproot fm-lint-lock)/lint.lock" "$ROOT/bin/fm-lint.sh" "$CHECK" 2>&1)     || fail "bin/fm-arm-pretool-check.sh is not lint-clean under the pinned definition: $out"
   pass "bin/fm-arm-pretool-check.sh is clean under bin/fm-lint.sh"
 }
 

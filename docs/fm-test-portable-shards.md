@@ -88,9 +88,10 @@ A change to a file that another canonical script sources, found from `# shellche
 A delete or rename of that helper counts, including the old path of a rename.
 Main pushes keep the full canonical gate.
 CI caches the pinned ShellCheck and actionlint binaries and skips the download when the pin is already present.
-`FM_LINT_JOBS=1` stays in force because a second concurrent ShellCheck process does not fit the hosted runner's memory envelope.
+Lint defaults to one worker and CI keeps `FM_LINT_JOBS=1` explicit, because a second concurrent ShellCheck process does not fit the hosted runner's memory envelope.
+Every lint run on a machine also queues on one machine-wide lock, so two runs never stack their memory.
 
-CI requires its per-root bounds, so an unenforceable deadline or address-space limit refuses lint rather than running uncapped; the script header owns the envelope, per-root execution contract, and memory fallback.
+Every lint run, in CI or by hand, applies the per-root bounds by default, so an unenforceable deadline or address-space limit refuses lint rather than running uncapped; the script header owns the envelope, per-root execution contract, and memory fallback.
 Its `--list-files` interface exposes partition membership; `tests/fm-lint.test.sh` verifies complete/disjoint executed roots, `--changed` source-aware analysis, definition-file upgrades, and fallback reporting.
 The workflow uploads each partition's quiet telemetry plus its per-root lifecycle sidecar to distinguish analysis cost, memory use, and host contention.
 

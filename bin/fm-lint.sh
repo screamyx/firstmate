@@ -50,11 +50,23 @@
 # invocations in the core bin/ and bin/backends/ scripts so every configured
 # backlog backend follows the same tasks-axi lifecycle path.
 #
-# Lint defaults to two concurrency-limited workers over two stable logical
-# shards, and each worker runs ONE canonical root per ShellCheck process, so a
-# run holds at most JOBS concurrent ShellCheck processes. Diagnostics replay
-# in stable shard/root order. FM_LINT_JOBS=1 changes concurrency, not diagnostics
-# or exit selection.
+# Lint defaults to ONE worker (--jobs 2 or FM_LINT_JOBS=2 opts in to two) over
+# two stable logical shards, and each worker runs ONE canonical root per
+# ShellCheck process, so a run holds at most JOBS concurrent ShellCheck
+# processes. The heaviest roots need 8 GiB or more on their own, so two workers
+# can exceed 14 GB. Diagnostics replay in stable shard/root order. The job count
+# changes concurrency, not diagnostics or exit selection.
+#
+# Every run that lints any root also takes one machine-wide lock for its whole
+# duration, so two lint runs on one box (two homes, any users, CI jobs,
+# no-mistakes plus a by-hand run) queue instead of stacking their memory. The
+# lock file is /run/lock/fm-lint.lock, shared by every user, because
+# temporary-file aging never touches /run/lock; a host without a usable lock
+# (no /run/lock, or a lock file that cannot be created or opened) prints one
+# line and lints without it. A waiter prints one notice and
+# waits until the holder exits or the caller stops it. FM_LINT_LOCK_FILE
+# overrides the path for the test suite only, so its runs never queue behind a
+# real lint run.
 # --partition <k>of<n> splits the selected inventory across n CI runners,
 # each with those same concurrency-limited workers. Partitions of the full
 # canonical set are complete, disjoint, and byte-weight balanced; --list-files
@@ -65,8 +77,8 @@
 # runs workflow lint and backend-purity checks, keeping either invocation
 # independently useful.
 #
-# With FM_LINT_REQUIRE_BOUNDS=1, which CI sets, every per-root ShellCheck
-# process runs under an enforced envelope: a wall deadline
+# Every per-root ShellCheck process runs under an enforced envelope, whatever
+# the caller (no-mistakes, CI or by hand): a wall deadline
 # (FM_LINT_ROOT_SECONDS, default 1200), a terminate-then-kill cleanup grace
 # (FM_LINT_ROOT_GRACE, default 5), and a per-process address-space limit
 # (FM_LINT_ROOT_MEMORY_KIB, default 12582912 = 12 GiB of virtual address
@@ -77,10 +89,9 @@
 # removes the owned process group. Bounds mode proves the watchdog can
 # actually bound a probe command and that the host accepts the memory limit
 # BEFORE any root starts; when either check fails the run refuses with a
-# named error, so a required-bounds run never lints uncapped. Without
-# FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
-# cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process with identical diagnostics, just unbounded.
+# named error and never lints uncapped. FM_LINT_REQUIRE_BOUNDS=0 skips the
+# envelope. Each root runs in its own ShellCheck process with identical
+# diagnostics either way.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -720,7 +731,7 @@ fm_lint_run_backend_purity() {
   }
 }
 
-JOBS=${FM_LINT_JOBS:-2}
+JOBS=${FM_LINT_JOBS:-1}
 TELEMETRY=${FM_LINT_TELEMETRY:-}
 FAST=0
 ANALYSIS_MODE=full
@@ -1129,9 +1140,9 @@ ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # tests/fm-pending-reply.test.sh, and
 # tests/fm-launch-prompt-signals-live-e2e.test.sh. CI runs one root per
 # lint job, so worst-case resident demand is ~8 GiB plus runner overhead,
-# inside the 16 GiB runner. Local lint defaults to two workers; two such
-# caps allow ~16 GiB resident plus host overhead, so use FM_LINT_JOBS=1 on
-# smaller local machines. A root that exceeds its cap fails by name.
+# inside the 16 GiB runner. Two workers under such caps would allow ~16 GiB
+# resident plus host overhead, which is why one worker is the default. A root
+# that exceeds its cap falls back as described above.
 # Never disable, narrow, or redirect source-following to fit a root under
 # the cap. The roots sidecar records each root's peak RSS; roots peaking
 # above about 3 GiB resident are reduction candidates,
@@ -1151,7 +1162,7 @@ for bound_pair in \
 done
 
 BOUND_MECH=none
-if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
+if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-1}" != 0 ]; then
   bounds_problems=()
   if declare -F fm_exec_timed >/dev/null 2>&1; then
     # perl is mandatory above, so fm_exec_timed always takes its perl watchdog.
@@ -1218,6 +1229,41 @@ trap fm_lint_cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# One lint at a time per machine, in every mode. The lock rides on fd 9 and is
+# released when this process exits, whatever the exit path. perl (already
+# required above) supplies a portable flock on the inherited descriptor.
+if [ "$ROOT_COUNT" -gt 0 ]; then
+  LOCK_FILE=${FM_LINT_LOCK_FILE:-}
+  if [ -z "$LOCK_FILE" ] && [ -d /run/lock ]; then
+    LOCK_FILE=/run/lock/fm-lint.lock
+  fi
+  if [ -n "$LOCK_FILE" ]; then
+    # Create the empty lock file world-writable once (the kernel's
+    # protected_regular setting refuses O_CREAT on another user's file), then
+    # open it read-only: flock needs no write access, so any user can wait.
+    [ -e "$LOCK_FILE" ] || ( umask 0; : >> "$LOCK_FILE" ) 2>/dev/null
+    if ! { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
+      LOCK_FILE=
+    fi
+  fi
+  if [ -z "$LOCK_FILE" ]; then
+    printf 'fm-lint.sh: no usable machine lint lock on this host; linting without it.\n' >&2
+  else
+    "$PERL_BIN" -MFcntl=:flock -e '
+      open(LOCK, "<&=9") or die "lock fd: $!\n";
+      flock(LOCK, LOCK_EX | LOCK_NB) or do {
+        print STDERR "fm-lint.sh: another lint run holds the lint lock; waiting for it.\n";
+        flock(LOCK, LOCK_EX) or die "lock wait: $!\n";
+      };
+    ' &
+    ACTIVE_PIDS=("$!")
+    lock_rc=0
+    wait "$!" || lock_rc=$?
+    ACTIVE_PIDS=()
+    [ "$lock_rc" -eq 0 ] || exit 2
+  fi
+fi
 
 WEIGHTS="$TMP_ROOT/weights"
 OUTPUT_DIR="$TMP_ROOT/output"
