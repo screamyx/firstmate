@@ -21,6 +21,10 @@ LINT="$ROOT/bin/fm-lint.sh"
 # observe plain behavior. The default bounds, and the bounded paths, are
 # exercised by the tests that unset or set this variable explicitly.
 export FM_LINT_REQUIRE_BOUNDS=0
+# A suite-private lint lock, so these runs never queue behind a real lint run
+# and a killed suite never leaves the machine-wide lock held.
+FM_LINT_LOCK_FILE="$(fm_test_tmproot fm-lint-suite-lock)/lint.lock"
+export FM_LINT_LOCK_FILE
 INSTALLER="$ROOT/bin/fm-install-shellcheck.sh"
 # The pinned version, read from the single source (the one owner itself).
 REQUIRED=$("$LINT" --required-version)
@@ -2098,7 +2102,9 @@ if [ "\${1:-}" = --version ]; then
   exit 0
 fi
 printf 'start %s %s\n' "\${FM_TEST_LABEL:-}" "\$(ulimit -v)" >> "$log"
-while [ -n "\${FM_TEST_HOLD:-}" ] && [ ! -e "\$FM_TEST_HOLD" ]; do sleep 0.1; done
+while [ -n "\${FM_TEST_HOLD:-}" ] && [ ! -e "\$FM_TEST_HOLD" ] \\
+  && kill -0 "\$FM_TEST_SUITE_PID" 2>/dev/null \\
+  && [ "\$SECONDS" -lt "\$FM_TEST_STUB_MAX_BLOCK_SECONDS" ]; do sleep 0.1; done
 sleep $seconds
 printf 'end %s\n' "\${FM_TEST_LABEL:-}" >> "$log"
 exit 0
