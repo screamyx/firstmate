@@ -1200,7 +1200,9 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
-    [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+    # Not strictly older than the stamp counts as changed: a tie in timestamp
+    # resolution cannot prove the record predates the build.
+    [ "$FM_BACKEND_META_INDEX_STAMP" -nt "$entry" ] || return 1
   done
   fm_meta_last_target_fields "$meta" || return 1
   [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \

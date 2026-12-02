@@ -139,6 +139,8 @@ test_index_hit_reads_no_other_meta() {
   fm_write_meta "$state/november.meta" window=sess:w8:p8 terminal=term-november
   fm_write_meta "$state/oscar.meta" window=sess:w9:p9 t3_thread_id=thread-oscar
   fm_write_meta "$state/papa.meta" window=sess:w10:p10 terminal=term-papa t3_thread_id=thread-papa
+  # Records that predate the build, so the freshness check trusts them by mtime.
+  touch -t 200001010000 "$state"/*.meta
   fm_backend_meta_index_build "$state"
   # A FIFO meta that sorts first blocks any scan that opens it, so a lookup
   # that finishes proves it never walked the other records.
@@ -179,6 +181,7 @@ test_index_yields_to_earlier_changed_meta() {
   local state="$TMP_ROOT/earlier/state" want
   mkdir -p "$state"
   fm_write_meta "$state/bravo.meta" window=sess:w1:p1
+  touch -t 200001010000 "$state/bravo.meta"
   fm_backend_meta_index_build "$state"
   fm_write_meta "$state/alpha.meta" window=sess:w1:p1
   want=$(scan_meta sess:w1:p1 "$state")
