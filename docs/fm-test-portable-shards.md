@@ -23,6 +23,7 @@ Measure a real Windows duration through the focused Git Bash runner rather than 
 A timed-out shard may upload no artifact, so a complete green run is what keeps the slowest scripts measured in the shard that needs them most.
 
 The fork-only rows for `tests/fm-herdr-agent-tree.test.sh` (3869 ms), `tests/fm-lock-lib.test.sh` (156 ms), and `tests/fm-ps-width.test.sh` (681 ms) carry the hints this fork added in ca0a124a; they are not from the upstream green-run samples and should be replaced at the next CI refresh.
+The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, above the slowest of five successful local macOS arm64 `bin/fm-test-run.sh` samples (613-635 ms) on 2026-11-13, until the next CI refresh replaces it with an Ubuntu timing-artifact median.
 
 ## Parallel lanes
 
