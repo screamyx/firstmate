@@ -146,7 +146,7 @@ test_index_hit_reads_no_other_meta() {
   # create and falls back to the scan.
   fifo="$state/0-block.meta"
   mkfifo "$fifo" || fail "could not create the blocking meta"
-  touch -t 200001010000 "$fifo"
+  touch -t 200001010000 "$state"/*.meta
   fm_backend_meta_index_build "$state"
 
   ( fm_backend_meta_for_window sess:w5:p5 "$state" > "$out" ) &
