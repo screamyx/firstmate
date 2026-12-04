@@ -1216,13 +1216,13 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   # A scan returns the first matching meta, so an earlier meta created or
   # rewritten since the build could beat the cached one: scan instead.
   # A path this build never globbed is a create, even when a coarser mtime
-  # makes it look older than the stamp. A globbed path is trusted unless it
-  # is strictly newer (a rewrite). An in-glob FIFO is not opened.
+  # makes it look older than the stamp. A globbed path is trusted only when the
+  # stamp is strictly newer, so a same-tick rewrite scans. An in-glob FIFO is not opened.
   [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
     _fm_backend_meta_index_scanned "$entry" || return 1
-    [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+    [ "$FM_BACKEND_META_INDEX_STAMP" -nt "$entry" ] || return 1
   done
   fm_meta_last_target_fields "$meta" || return 1
   [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \

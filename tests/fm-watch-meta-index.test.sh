@@ -216,6 +216,28 @@ test_index_yields_to_same_tick_earlier_meta() {
   pass "an earlier meta written in the stamp's mtime tick wins over the cached hit"
 }
 
+# An earlier meta that existed at build time and is rebound to the cached
+# target in the stamp's tick compares equal to the stamp, so only a strict
+# stamp-newer comparison sends the lookup to a scan.
+test_index_yields_to_same_tick_rewritten_meta() {
+  local state="$TMP_ROOT/rewrite/state" want stamp
+  mkdir -p "$state"
+  fm_write_meta "$state/alpha.meta" window=sess:w9:p9
+  fm_write_meta "$state/bravo.meta" window=sess:w1:p1
+  fm_backend_meta_index_build "$state"
+  stamp=$FM_BACKEND_META_INDEX_STAMP
+  [ -n "$stamp" ] && [ -e "$stamp" ] || fail "the build did not leave a stamp"
+  fm_write_meta "$state/alpha.meta" window=sess:w1:p1
+  touch -r "$stamp" "$state/alpha.meta" \
+    || fail "could not force the rewritten meta into the stamp's mtime tick"
+  want=$(scan_meta sess:w1:p1 "$state")
+  [ "$want" = alpha ] || [ "$(basename "$want" .meta)" = alpha ] || fail "fixture scan did not pick alpha: $want"
+  [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
+    || fail "window_to_task kept the cached later meta after a same-tick rewrite"
+  fm_backend_meta_index_clear
+  pass "an existing earlier meta rewritten in the stamp's tick wins over the cached hit"
+}
+
 # A coarser state-dir mtime can round a new meta down so the stamp looks newer.
 # Lookup decides creates by path (not in the build glob), not by -nt.
 test_index_yields_to_rounded_down_earlier_meta() {
@@ -263,6 +285,7 @@ test_watcher_exit_removes_index_stamp() {
 test_index_matches_scan
 test_index_yields_to_earlier_changed_meta
 test_index_yields_to_same_tick_earlier_meta
+test_index_yields_to_same_tick_rewritten_meta
 test_index_yields_to_rounded_down_earlier_meta
 test_index_falls_back_when_home_changes
 test_index_hit_reads_no_other_meta
