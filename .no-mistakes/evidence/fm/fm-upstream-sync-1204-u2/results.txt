@@ -1,0 +1,12 @@
+fm-watch-meta-index: pass
+fm-primary-hook-scope: pass
+fm-arm-pretool-check: pass
+fm-mail-check: pass
+fm-pending-reply: pass
+fm-tasks-axi: pass
+fm-merge-local: pass
+fm-contributions: pass
+fm-task-inbox: pass
+fm-lint: pass (from repo root)
+fm-park: only pending-hang fails, identical on base d0f11a09
+fm-spawn-orca-worktree: fails, /tmp/fm-orca-env-enabled owned by another user (env)
