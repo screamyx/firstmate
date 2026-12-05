@@ -444,13 +444,13 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
 }
 
 # Whether the ring's target is busy: the backend's native verdict is busy and,
-# when the record's task has metadata, fm-busy-lib.sh's classifier agrees. A
-# native read that is not busy never defers, so a stale recorded busy (a manual
-# interrupt fires no Stop hook) cannot strand our doorbell. A native busy alone
-# does not defer either: a Herdr `working` left over a Claude pane whose hooks
-# report idle would keep skipping our doorbell while the watcher's guard calls
-# the pane idle and spends the ladder toward a false escalation. The classifier
-# gets the same 40-line tail the watcher passes, so its launch-prompt and
+# when the record's task has metadata, fm-busy-lib.sh's classifier does not
+# prove idle, dead, or a launch dialog. A classifier verdict without evidence
+# (unknown) keeps the native busy. A native read that is not busy never defers,
+# so a stale recorded busy (a manual interrupt fires no Stop hook) cannot strand
+# our doorbell. A recorded idle overrides a Herdr `working` left over a Claude
+# pane whose hooks report idle, so the watcher's guard and this doorbell agree.
+# The classifier gets the same 40-line tail the watcher passes, so its launch-prompt and
 # launch-auth checks apply here too. Without metadata the native verdict stands.
 fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
   local dir=${3%/*} state task harness tail40
@@ -460,13 +460,16 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
   task=${task%.inbox}
   state=${dir%/*}
   [ -n "$task" ] && [ -f "$state/$task.meta" ] || return 0
-  if ! declare -F fm_busy_is_busy >/dev/null; then
+  if ! declare -F fm_busy_classify >/dev/null; then
     # shellcheck source=/dev/null
     . "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh" || return 0
   fi
   harness=$(fm_meta_get "$state/$task.meta" harness)
   tail40=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail40=
-  fm_busy_is_busy "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null
+  case "$(fm_busy_classify "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null)" in
+    idle\ *|dead\ *|unknown\ launch-prompt|unknown\ launch-auth) return 1 ;;
+    *) return 0 ;;
+  esac
 }
 
 # Whether the composer's content, ignoring line wrapping, is exactly <line>.

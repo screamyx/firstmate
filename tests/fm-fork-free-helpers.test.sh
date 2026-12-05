@@ -110,10 +110,10 @@ test_epoch_helper_never_reads_behind_the_realtime_clock() {
   printf '%s\n' '. "$1/bin/fm-wake-lib.sh"' \
     '[ -n "${EPOCHREALTIME:-}" ] || exit 0' \
     'for _ in 1 2 3; do' \
-    '  start=${EPOCHREALTIME%[.,]*}' \
-    '  while :; do fine=$EPOCHREALTIME; [ "${fine%[.,]*}" = "$start" ] || break; done' \
+    '  start=${EPOCHREALTIME%%[!0-9]*}' \
+    '  while :; do fine=$EPOCHREALTIME; [ "${fine%%[!0-9]*}" = "$start" ] || break; done' \
     '  fm_epoch_seconds_to now' \
-    '  [ "$now" -ge "${fine%[.,]*}" ] || printf "read %s just after the realtime clock reached %s\n" "$now" "$fine"' \
+    '  [ "$now" -ge "${fine%%[!0-9]*}" ] || printf "read %s just after the realtime clock reached %s\n" "$now" "$fine"' \
     'done' > "$script"
   run_everywhere "epoch boundary" "$script"
   pass "fm_epoch_seconds_to never reads a second earlier than the realtime clock"

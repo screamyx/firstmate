@@ -78,7 +78,7 @@ fm_current_pid() {  # [output-variable]
 # mtimes just after a second boundary. Older Bash, stock macOS 3.2 included,
 # still forks date.
 if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then
-  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%[.,]*}"; }
+  fm_epoch_seconds_to() { printf -v "$1" '%s' "${EPOCHREALTIME%%[!0-9]*}"; }
 else
   fm_epoch_seconds_to() { printf -v "$1" '%s' "$(date +%s)"; }
 fi

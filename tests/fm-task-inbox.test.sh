@@ -477,6 +477,11 @@ test_ring_stuck_doorbell_needs_native_and_recorded_busy() {
   [ "$rc" = 0 ] || fail "a launch seed whose prompt was rejected should not block the stuck doorbell, got rc $rc"
   [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
     || fail "the rejected launch's stuck doorbell should be submitted once:"$'\n'"$(cat "$log")"
+  printf 'harness=codex\nbackend=tmux\nwindow=sess:fm-t1\n' > "$state/t1.meta"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 1 ] || fail "a native busy with no verified classifier evidence should keep the doorbell pending, got rc $rc"
+  [ ! -s "$log" ] || fail "a native-busy unverified pane was submitted to:"$'\n'"$(cat "$log")"
   pass "inbox: the stuck-doorbell submit defers only to a native busy the recorded verdict does not overrule"
 }
 
