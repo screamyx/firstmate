@@ -1,0 +1,26 @@
+ok - inbox: the stuck-doorbell submit defers only to a native busy the recorded verdict does not overrule
+ok - watcher: busy deferrals survive restart, escalate once at the bound, and never type
+ok - watcher: executable poll loop defers a busy steer and resumes its durable bound after restart
+ok - watcher: opted-in busy steer survives restarts silently until the time bound, then escalates once
+ok - watcher: opted-in busy steer survives restarts silently until the time bound, then escalates once
+ok - watcher: an opted-in busy steer with a non-numeric time bound alerts once instead of never
+ok - watcher: legacy or invalid busy timestamps start a durable time bound without resetting the count
+ok - watcher: delivery and acknowledgement reset the durable busy count budget
+ok - watcher: delivery and acknowledgement reset the durable busy time budget
+ok - watcher: unwritable busy bookkeeping surfaces without typing
+ok - watcher: busy successor surfaces once despite unremovable predecessor bookkeeping
+ok - watcher: persistent idle busy-reset failure escalates once and later instructions still deliver
+ok - watcher: persistent protected busy-reset failure escalates once and later instructions still deliver
+ok - watcher: busy limit '999999999999999999999999999999' escalates exactly once at 2
+ok - watcher: busy limit '1000000000' escalates exactly once at 2
+ok - watcher: busy limit '0' escalates exactly once at 2
+ok - watcher: busy limit '000' escalates exactly once at 2
+ok - watcher: busy limit '' escalates exactly once at 2
+ok - watcher: busy limit 'invalid' escalates exactly once at 2
+ok - watcher: busy limit '1' escalates exactly once at 1
+ok - watcher: busy limit '3' escalates exactly once at 3
+ok - watcher: unremovable obsolete busy state does not block or escalate a fire-and-forget retry
+ok - watcher: busy successor escalates once despite stale predecessor ring history
+ok - watcher: a non-busy protected delivery breaks the busy streak and preserves the attempt ladder
+ok - watcher: a non-busy failed delivery breaks the busy streak and preserves the attempt ladder
+ok - watcher: dead-pane recovery overrides stale busy state
