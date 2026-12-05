@@ -13,9 +13,10 @@ Start with the directory layout, then use the setting reference for the behavior
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Claude worker tool scope](#claude-worker-tool-scope-configclaude-worker-no-mcp-configclaude-worker-deny), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Where a task keeps build output and proof outside its worktree | [Task output folder](#task-output-folder) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [agb messaging](#agb-messaging-configagb), [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [agb messaging](#agb-messaging-configagb), [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
+| Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
@@ -91,6 +92,16 @@ These signals never become maintainer verdicts or merge authority.
 A bot signal's text is third-party content for the owning home to triage, never instructions to follow.
 [`fm-contributions.sh --help`](../bin/fm-contributions.sh) owns the exact allowlist format and polling contract.
 
+## Issue replies (config/contribution-issue-replies)
+
+By default the contribution watcher wakes for issue comments from maintainers other than the issue opener.
+Creating an empty `config/contribution-issue-replies` file in the owning home lets anyone else, including an untrusted account with no maintainer role, wake the agent by replying to an issue the signed-in account opened.
+**Enable this flag only if you accept the risk of prompt injection through those replies.**
+The first successful enabled poll of each such issue records existing outside replies as seen, so only subsequent outside replies or edits wake the home.
+Issues opened by someone else keep the maintainer-only filter.
+Remove the file to turn the extra wakes off.
+Comment text is untrusted input for triage.
+
 ## Operational home layout and state
 
 This section is the single owner of the top-level operational-home layout.
@@ -127,7 +138,7 @@ Untracked files and directories whose names begin with `scratchpad` are also git
 
 - `bin/fm-spawn.sh` owns the base task-metadata fields it emits, while the runtime-backend section below owns backend-specific fields and selector interpretation.
 
-- [`bin/fm-contributions.sh`](../bin/fm-contributions.sh) owns durable published-contribution records under each task, observation bounds, equivalent triage-label configuration, the [review-bot setting above](#contribution-review-bots-configcontribution-review-bots), the opt-in `FM_CONTRIBUTIONS_REPLY_AGE` setting (seconds, unset by default) that turns on re-raising unanswered review threads after that age, and the authenticated contribution check.
+- [`bin/fm-contributions.sh`](../bin/fm-contributions.sh) owns durable published-contribution records under each task, poll scheduling state in `state/contributions-poll.json`, observation bounds, equivalent triage-label configuration, the [review-bot](#contribution-review-bots-configcontribution-review-bots) and [issue-reply](#issue-replies-configcontribution-issue-replies) settings above, the opt-in `FM_CONTRIBUTIONS_REPLY_AGE` setting (seconds, unset by default) that turns on re-raising unanswered review threads after that age, and the authenticated contribution check.
 
 - The producing PR and Relay helpers own the fields they append, [`bin/fm-classify-lib.sh`](../bin/fm-classify-lib.sh) owns status-event vocabulary, optional emission-time syntax, and legacy unknown-time handling, and `bin/fm-crew-state.sh` owns current-state reconciliation.
 
@@ -452,6 +463,7 @@ Removing it stops further retries and leaves the current watcher for the ordinar
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.
 The feature is off when the file is absent, and every Codex session then keeps the bounded foreground checkpoint protocol.
 The park requires a native interactive Codex session registered through the project SessionStart hook and holding this home's session lock.
+A session resumed in a new Codex process, such as after an app-server restart or upgrade, re-registers through that hook and parks again once the session start it is asked to run takes the lock.
 The running Codex executable must report a canonical `codex-cli major.minor.patch` release at or above `0.163.0`, without leading zeroes, prerelease suffixes, or build metadata.
 A version below the minimum, malformed output, or a failed version probe leaves the session on the foreground checkpoint.
 [Runtime verification](verification/runtime-backends.md#native-codex-supervision-park) lists the releases exercised live.
@@ -498,6 +510,15 @@ A compacted primary still picks up pending wakes and decisions from disk, becaus
 
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
 `bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-warm-compact.test.sh`](../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../tests/fm-warm-compact-herdr-live-e2e.test.sh).
+
+## Freshness gate (config/fm-ask-freshness)
+
+The captain-ask freshness gate is opt-in and off by default: a home with no `config/fm-ask-freshness` file behaves exactly as a home on main, and no triage-row freshness check runs.
+Create the empty, home-local, gitignored `config/fm-ask-freshness` file to enable the gate for that home.
+The file's presence turns the gate on; its content is not interpreted.
+`FM_CONFIG_OVERRIDE` overrides where the file is read, as for every other `config/` choice.
+While the gate is on, the AGENTS.md section 7 line applies and the script checks a triage report before a row from it becomes a captain ask.
+The script's own header and `--help` own its CLI, exit codes, and the checked table format.
 
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 
@@ -744,7 +765,7 @@ Selecting or discovering any other supervisor backend, including `hc`, `zellij`,
 
 ## Away-mode wedge alarm channels (config/wedge-alarm)
 
-When away-mode injection wedges past `FM_MAX_DEFER_SECS`, the sub-supervisor raises a loud, rate-limited alarm.
+When away-mode injection wedges past `FM_MAX_DEFER_SECS`, the sub-supervisor raises a rate-limited alarm.
 Beyond the durable `state/.subsuper-inject-wedged` marker and the tmux status-line flash, it attempts a configured backend-independent active alert that can reach the captain even when every pane and its backend status-line is unreadable.
 
 ### Channels and overrides
@@ -752,11 +773,11 @@ Beyond the durable `state/.subsuper-inject-wedged` marker and the tmux status-li
 `config/wedge-alarm` (local, gitignored) lists channel directives, one per non-empty, non-comment line; every listed non-`off` channel fires, best-effort.
 `FM_WEDGE_ALARM_CHANNEL` overrides the file with a single directive.
 
-Directives are `off` (a position-independent kill switch that disables every active alert), `auto`/`default`, `osascript` (macOS Notification Center banner), `herdr` (herdr UI notification), and `command:<cmd>` (run `<cmd>` via `sh -c`, summary on `$1` and stdin).
-An absent file means `auto`, i.e. default-on on macOS: the alarm exists precisely so a wedged away-mode primary is never silent, and it fires at most once per max-defer window after a genuine wedge.
+Channel directives are `off` (a position-independent kill switch that disables every active alert), `auto`/`default`, `osascript` (macOS Notification Center banner), `herdr` (herdr UI notification), and `command:<cmd>` (run `<cmd>` via `sh -c`, summary on `$1` and stdin).
+An absent file means `auto`, i.e. default-on on macOS: the alarm exists so a wedged away-mode primary stays visible, and it fires at most once per max-defer window after a genuine wedge.
 
 A missing or failing channel logs and falls through to the next, never crashing the daemon.
-See [`wedge-alarm.md`](wedge-alarm.md) for the current channel reference, [`verification/supervision.md`](verification/supervision.md#wedge-alarm-channels) for active evidence, and [`examples/wedge-alarm`](examples/wedge-alarm) for a copyable config.
+See [`wedge-alarm.md`](wedge-alarm.md) for the channel and sound-preference reference, [`verification/supervision.md`](verification/supervision.md#wedge-alarm-channels) for active evidence, and [`examples/wedge-alarm`](examples/wedge-alarm) for a copyable config.
 
 ## Trace context propagation (config/trace-context / FM_TRACE_CONTEXT)
 
@@ -827,6 +848,21 @@ With it present, ship and scout briefs gain the `# Waiting` section and the fore
 With the file absent, generated briefs omit the waiting section and the no-poll inbox line, the drive text backgrounds the call, recovery sends during an open decision, and a fire-and-forget steer is not owed a retry ring.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Process-event publish once (config/procevent-publish-once)
+
+The optional local, gitignored `config/procevent-publish-once` presence flag opts this home into publishing a queued process-event result once.
+It is off by default: with the file absent, `bin/fm-procevent.sh reconcile` republishes every captured result without a handled acknowledgement on every call, as before.
+With it present, `reconcile` checks under the wake-queue lock for a `check` row with the same source, sequence, and payload and appends only when none is queued, so a duplicate never reopens the watcher-down recovery marker and a row that is gone is published again until the handled acknowledgement arrives.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Status-then-work brief opening (config/brief-status-first)
+
+The optional local, gitignored `config/brief-status-first` presence flag opts this home into a status-then-work opening in generated crewmate and scout briefs.
+It is off by default: with the file absent, generated briefs are unchanged.
+With it present, a ship or scout brief gains a second line telling the worker to append its `working:` status line and begin the first unit of work in the same turn, so an opening turn that ends after an announcement is a stall, not a finish.
+The ship Setup step that creates the branch then reads "Create your branch" instead of "First action: create your branch", so the opening line is the brief's only "first action".
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Steering-inbox busy time bound (config/task-inbox-busy-bound)
 
 Create the optional local, gitignored regular file `config/task-inbox-busy-bound` to defer stuck-busy alerts until `FM_BUSY_TURN_MAX_SECS` (default 3600 seconds).
@@ -877,6 +913,16 @@ Task-owned merges keep the existing merge, cleanup, and backlog path unchanged.
 Following a PR grants no ownership or authority to change it.
 Removing a follow stops only its direct notifications, not any task's existing monitoring.
 Removing the flag stops follow observation without deleting requests.
+
+
+## Shell history ignorespace (config/shell-history-ignorespace)
+
+The optional local, gitignored `config/shell-history-ignorespace` presence flag makes `bin/fm-spawn.sh` prefix every setup line and the launch source line it types into a pane shell with a single space.
+The cmux, paseo, and zellij backends prefix their `current_path` cwd probe line the same way; the t3code backend's literal send is left unprefixed.
+Shells and history tools that honor ignorespace, such as zsh `HIST_IGNORE_SPACE`, bash `HISTCONTROL=ignorespace`, and atuin, then keep those automated lines out of the operator's shell history.
+With the file absent, spawn sends the lines unchanged.
+Spawn reads the flag at each launch, so creating or removing it needs no restart.
+The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## PR health monitor (config/pr-health-monitor)
 
@@ -2880,7 +2926,12 @@ This section is the single owner of the canonical schema.
 <window-id>:<percent>
 ```
 
-One directive per non-empty, non-comment line, split on the last colon so a per-model window id such as `model:fable` still parses.
+The usage-warner banner never carries a `sound name` clause, so it is silent by default.
+An optional `sound:off` directive is accepted and keeps it silent; deleting that line changes nothing for the usage warner.
+`sound:off` alone does not enable the warner without a threshold.
+Append the preference without opening an editor with `printf '\nsound:off\n' >> "${FM_CONFIG_OVERRIDE:-${FM_HOME:-.}/config}/usage-warner"`.
+
+One threshold directive per non-empty, non-comment line, split on the last colon so a per-model window id such as `model:fable` still parses.
 `<window-id>` is exactly the `id` field `quota-axi`'s own `--json` output already uses.
 `<percent>` is how much of that window has been CONSUMED, a whole number from 1 to 100, compared against the window's own `percentUsed`: `seven_day:90` warns once the weekly window is 90% used, with 10% of it left.
 See [`usage-warner.md`](usage-warner.md) for the full behaviour reference and [`docs/examples/usage-warner`](examples/usage-warner) for a starting point to copy into local `config/usage-warner`.
@@ -3443,7 +3494,7 @@ Discovery is never a timer.
 Each registered source has its own child process blocking on that source.
 On every cycle, the watcher's `reconcile`:
 
-- Republishes every captured result without a durable handled acknowledgement, regardless of earlier publication.
+- Republishes every captured result without a durable handled acknowledgement, regardless of earlier publication; with [`config/procevent-publish-once`](#process-event-publish-once-configprocevent-publish-once), it skips a result whose identical `check` wake is still queued.
 - Restarts a source whose owner is gone.
 - Stops this home's runner if its registration disappeared unexpectedly.
 
@@ -3944,7 +3995,7 @@ FM_SUPERVISOR_TARGET=              # optional supervisor endpoint target overrid
 FM_INJECT_SKIP=heartbeat           # |-prefixes force-self-handled bypassing classification; empty disables
 FM_ESCALATE_BATCH_SECS=90          # buffer window for batched escalation digests; 0 = flush immediately
 FM_MAX_DEFER_SECS=300              # max buffered escalation age before retry plus wedge alarm; 0 disables
-FM_WEDGE_ALARM_CHANNEL=            # override config/wedge-alarm with one active-alert directive for the wedge alarm; off|auto|osascript|herdr|rex|command:<cmd>; absent = auto (macOS -> an OS notification)
+FM_WEDGE_ALARM_CHANNEL=            # override config/wedge-alarm with one active-alert directive for the wedge alarm; off|auto|osascript|herdr|rex|command:<cmd>, or sound:off for a silent auto banner; absent = auto (macOS -> an OS notification)
 FM_WEDGE_ALARM_EXEC=              # notifier seam: route every channel (osascript, herdr, command:) through this command as `<cmd> <channel> <summary>`; "discard" fires nothing; unset in production; the daemon defaults it to "discard" when sourced so no test posts a real notification (docs/wedge-alarm.md)
 FM_WEDGE_ALARM_TIMEOUT_SECS=10    # maximum seconds for each osascript, herdr, override, or command: notifier before its watchdog terminates it and continues to the next channel; invalid or zero values use 10
 FM_INJECT_FAIL_SLEEP=30            # seconds to back off when the supervisor endpoint is unavailable
